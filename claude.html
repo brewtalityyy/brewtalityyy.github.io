@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ekspres do kawy</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #d9e4e0; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100%; max-height: 100vh; height: auto; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c" width="480" height="640"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const C = {
+  body: '#f2c94c', line: '#3a2a1a', lcd: '#bfe3d4', ink: '#1d2b26',
+  bad: '#d9482b', good: '#3f8f5a', coffee: '#5a3420', tray: '#8d8273', paper: '#fff8ec'
+};
+
+// ekranik: cały obszar rysowania minigierek
+const SCREEN = { x: 110, y: 150, w: 260, h: 190 };
+
+// przyciski maszyny (kółka)
+const BUTTONS = {
+  heat: { x: 150, y: 400, r: 28, label: 'Ciepło' },
+  ok:   { x: 330, y: 400, r: 28, label: 'OK' }
+};
+
+// ---------- stan gry ----------
+let mood = 1;          // 0 zła, 1 neutralna, 2 zadowolona
+let finished = false;
+let idx = 0;
+let active = null;
+let toastText = '';
+let toastT = 0;
+
+// ---------- pomocnicze ----------
+const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+
+function hitButton(p) {
+  for (const k in BUTTONS) {
+    const b = BUTTONS[k];
+    if (Math.hypot(p.x - b.x, p.y - b.y) <= b.r) return k;
+  }
+  return null;
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function wrapText(g, text, x, y, maxW, lh) {
+  const words = text.split(' ');
+  let line = '';
+  for (const word of words) {
+    const test = line ? line + ' ' + word : word;
+    if (g.measureText(test).width > maxW && line) {
+      g.fillText(line, x, y);
+      y += lh;
+      line = word;
+    } else {
+      line = test;
+    }
+  }
+  if (line) g.fillText(line, x, y);
+}
+
+function finish(m, ok, msg) {
+  m.done = true;
+  m.result = ok ? 'ok' : 'fail';
+  m.failMsg = msg || null;
+}
+
+function toast(s) { toastText = s; toastT = 2.5; }
+
+// ---------- minigierki ----------
+// Każda minigierka: title, instr, start(), update(dt), draw(g, w, h),
+// onInput(x, y, type), onButton(name, type), done, result, failMsg.
+
+function makeWater() {
+  return {
+    title: 'Dolej wody',
+    instr: 'Przytrzymaj ekran, żeby lać. Puść, gdy poziom jest w zielonej strefie.',
+
+    start() {
+      this.level = 0;
+      this.pressed = false;
+      this.done = false;
+      this.result = null;
+      this.failMsg = null;
+    },
+
+    update(dt) {
+      if (this.pressed) this.level += dt * 0.6;
+      if (this.level >= 1) finish(this, false, 'Przelało się! Ekspres się obraża.');
+    },
+
+    onInput(x, y, type) {
+      if (this.done) return;
+      if (type === 'down') this.pressed = true;
+      if (type === 'up' && this.pressed) {
+        this.pressed = false;
+        if (this.level < 0.55) finish(this, false, 'Za mało wody.');
+        else if (this.level <= 0.8) finish(this, true);
+        else finish(this, false, 'Trochę za dużo wody.');
+      }
+    },
+
+    onButton() {},
+
+    draw(g, w, h) {
+      const bx = 14, by = 8, bw = w - 28, bh = 24;
+      const lvl = Math.min(this.level, 1);
+
+      g.fillStyle = C.coffee;
+      g.fillRect(bx, by, bw * lvl, bh);
+
+      // granice zielonej strefy (0.55 - 0.8)
+      g.strokeStyle = C.good;
+      g.lineWidth = 2;
+      for (const v of [0.55, 0.8]) {
+        g.beginPath();
+        g.moveTo(bx + bw * v, by - 3);
+        g.lineTo(bx + bw * v, by + bh + 3);
+        g.stroke();
+      }
+
+      g.strokeStyle = C.ink;
+      g.lineWidth = 2;
+      g.strokeRect(bx, by, bw, bh);
+
+      g.fillStyle = C.ink;
+      g.fillText('Poziom: ' + Math.round(lvl * 100) + '%', bx, 44);
+      g.fillText(this.pressed ? 'lejesz…' : 'przytrzymaj ekran', bx, 64);
+    }
+  };
+}
+
+function makeHeat() {
+  return {
+    title: 'Ciepło ×3',
+    instr: 'Wciśnij „Ciepło” trzy razy, ale nie szybciej niż raz na sekundę.',
+
+    start() {
+      this.count = 0;
+      this.t = 0;
+      this.last = -Infinity;
+      this.done = false;
+      this.result = null;
+      this.failMsg = null;
+    },
+
+    update(dt) { this.t += dt; },
+
+    onButton(name, type) {
+      if (this.done || name !== 'heat' || type !== 'down') return;
+      if (this.t - this.last < 1) {
+        finish(this, false, 'Za szybko! Ekspres liczy sekundy.');
+        return;
+      }
+      this.last = this.t;
+      this.count++;
+      if (this.count === 3) finish(this, true);
+    },
+
+    onInput() {},
+
+    draw(g, w, h) {
+      // kropki postępu
+      for (let i = 0; i < 3; i++) {
+        g.beginPath();
+        g.arc(40 + i * 50, 14, 9, 0, Math.PI * 2);
+        if (i < this.count) {
+          g.fillStyle = C.ink;
+          g.fill();
+        } else {
+          g.strokeStyle = C.ink;
+          g.lineWidth = 2;
+          g.stroke();
+        }
+      }
+
+      // pasek cooldownu (pełny = można wcisnąć)
+      const remaining = Math.max(0, 1 - (this.t - this.last));
+      const bx = 14, by = 34, bw = w - 28, bh = 16;
+      g.strokeStyle = C.ink;
+      g.lineWidth = 2;
+      g.strokeRect(bx, by, bw, bh);
+      g.fillStyle = remaining > 0 ? C.bad : C.good;
+      g.fillRect(bx, by, bw * (1 - remaining), bh);
+
+      g.fillStyle = C.ink;
+      g.fillText(remaining > 0 ? 'Poczekaj…' : 'Teraz możesz wcisnąć.', bx, 60);
+    }
+  };
+}
+
+// kolejka etapów: nowa instancja przy każdym starcie (także przy ponowieniu)
+const steps = [makeWater, makeHeat];
+
+function startStep() {
+  active = steps[idx]();
+  active.start();
+}
+
+function restart() {
+  finished = false;
+  idx = 0;
+  mood = 1;
+  startStep();
+  toast('Nowa kawa. Ekspres udaje, że nic nie pamięta.');
+}
+
+// ---------- logika ----------
+function onTick(dt) {
+  if (!finished) {
+    active.update(dt);
+
+    if (active.done) {
+      if (active.result === 'ok') {
+        mood = Math.min(2, mood + 1);
+        toast('Ekspres przyjął to do wiadomości.');
+        idx++;
+        if (idx >= steps.length) finished = true;
+        else startStep();
+      } else {
+        mood = Math.max(0, mood - 1);
+        toast(active.failMsg || 'Spróbuj jeszcze raz.');
+        startStep();
+      }
+    }
+  }
+  toastT = Math.max(0, toastT - dt);
+}
+
+// ---------- wejście ----------
+function toLocal(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * W / r.width,
+    y: (e.clientY - r.top) * H / r.height
+  };
+}
+
+canvas.addEventListener('pointerdown', e => {
+  const p = toLocal(e);
+  if (finished) { restart(); return; }
+
+  const b = hitButton(p);
+  if (b) {
+    active.onButton(b, 'down');
+    return;
+  }
+  if (inRect(p, SCREEN)) {
+    active.onInput(p.x - SCREEN.x, p.y - SCREEN.y, 'down');
+  }
+});
+
+// puszczenie działa także poza ekranikiem
+window.addEventListener('pointerup', e => {
+  if (finished) return;
+  const p = toLocal(e);
+  active.onInput(p.x - SCREEN.x, p.y - SCREEN.y, 'up');
+});
+
+// ---------- rysowanie ----------
+function drawFace() {
+  ctx.strokeStyle = C.line;
+  ctx.fillStyle = C.line;
+  ctx.lineWidth = 3;
+  const ey = 86;
+
+  for (const ex of [200, 280]) {
+    ctx.beginPath();
+    if (mood === 2) {
+      ctx.arc(ex, ey, 10, Math.PI, 0);
+      ctx.stroke();
+    } else {
+      ctx.arc(ex, ey, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  if (mood === 0) {
+    ctx.beginPath();
+    ctx.moveTo(186, 66); ctx.lineTo(212, 76);
+    ctx.moveTo(294, 66); ctx.lineTo(268, 76);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  if (mood === 2) {
+    ctx.arc(240, 108, 16, 0.15 * Math.PI, 0.85 * Math.PI);
+  } else if (mood === 1) {
+    ctx.moveTo(226, 116); ctx.lineTo(254, 116);
+  } else {
+    ctx.arc(240, 126, 16, 1.15 * Math.PI, 1.85 * Math.PI);
+  }
+  ctx.stroke();
+}
+
+function drawMachine() {
+  ctx.fillStyle = C.bg || '#d9e4e0';
+  ctx.fillRect(0, 0, W, H);
+
+  // korpus
+  rr(40, 20, 400, 600, 34);
+  ctx.fillStyle = C.body;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = C.line;
+  ctx.stroke();
+
+  drawFace();
+
+  // rama ekranu
+  rr(SCREEN.x - 12, SCREEN.y - 12, SCREEN.w + 24, SCREEN.h + 24, 14);
+  ctx.fillStyle = C.line;
+  ctx.fill();
+
+  // dysza i filiżanka
+  ctx.fillStyle = '#c9c2b5';
+  ctx.fillRect(225, 350, 30, 120);
+  ctx.beginPath();
+  ctx.moveTo(218, 470); ctx.lineTo(262, 470);
+  ctx.lineTo(256, 510); ctx.lineTo(224, 510);
+  ctx.closePath();
+  ctx.fillStyle = C.paper;
+  ctx.fill();
+  ctx.strokeStyle = C.line;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // przyciski
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const k in BUTTONS) {
+    const b = BUTTONS[k];
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fillStyle = C.paper;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = C.line;
+    ctx.stroke();
+    ctx.fillStyle = C.line;
+    ctx.font = 'bold 13px Trebuchet MS, sans-serif';
+    ctx.fillText(b.label, b.x, b.y + b.r + 16);
+  }
+
+  // taca
+  rr(90, 520, 300, 22, 8);
+  ctx.fillStyle = C.tray;
+  ctx.fill();
+
+  // podpis i komunikat
+  ctx.fillStyle = C.line;
+  ctx.font = 'bold 13px Trebuchet MS, sans-serif';
+  ctx.fillText('Espresso-O-Matic 3000', W / 2, 572);
+  if (toastT > 0) {
+    ctx.font = '13px Trebuchet MS, sans-serif';
+    ctx.fillText(toastText, W / 2, 602);
+  }
+}
+
+function drawScreen() {
+  ctx.save();
+  ctx.translate(SCREEN.x, SCREEN.y);
+  ctx.beginPath();
+  ctx.rect(0, 0, SCREEN.w, SCREEN.h);
+  ctx.clip();
+
+  ctx.fillStyle = C.lcd;
+  ctx.fillRect(0, 0, SCREEN.w, SCREEN.h);
+
+  ctx.fillStyle = C.ink;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  if (finished) {
+    ctx.font = 'bold 16px "Courier New", monospace';
+    ctx.fillText('Kawa gotowa.', 14, 14);
+    ctx.font = '13px "Courier New", monospace';
+    wrapText(ctx, 'Ekspres jest z siebie dumny. Dotknij ekranu, żeby zrobić następną.', 14, 44, SCREEN.w - 28, 17);
+  } else {
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillText(active.title, 14, 12);
+    ctx.font = '13px "Courier New", monospace';
+    wrapText(ctx, active.instr, 14, 38, SCREEN.w - 28, 17);
+
+    ctx.save();
+    ctx.translate(0, 98);
+    active.draw(ctx, SCREEN.w, SCREEN.h - 98);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function render() {
+  drawMachine();
+  drawScreen();
+}
+
+// ---------- pętla ----------
+let lastTime = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+  onTick(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+startStep();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

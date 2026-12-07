@@ -1,0 +1,23 @@
+.container
+{
+    margin: auto;
+    display: flex;
+    justify-content: center;
+    color: lightgoldenrodyellow;
+}
+
+#startbtn
+{
+    font-family: 'Pixelify Sans', sans-serif;
+    font-size: 30px;
+    position: fixed;
+    top: 34%;
+    left: 46.25%;
+    border: 3px solid black;
+    padding: 5px;
+    background-color: white;
+}
+#startbtn:hover
+{
+    background-color: lightgray;
+}
