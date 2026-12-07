@@ -5,6 +5,7 @@ const font = "'Pixelify Sans', sans-serif";
 
 draw = new Draw();
 cupcatch = new Cupcatch();
+colormemory = new ColorMemory();
 
 // ekran - 320 x 240
 const sX = W * 0.34;
@@ -21,6 +22,9 @@ ctx.save();
 async function StartGame()
 {
     startbtn.style.visibility = "hidden";
+
+    await colormemory.start();
+
     await cupcatch.start();
     drawCup = true;
 
