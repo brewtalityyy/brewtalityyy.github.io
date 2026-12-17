@@ -23,10 +23,11 @@ async function StartGame()
 {
     startbtn.style.visibility = "hidden";
 
-    await colormemory.start();
-
     await cupcatch.start();
     drawCup = true;
+    draw.CoffeeMaker();
+
+    await colormemory.start();
 
     draw.CoffeeMaker();
     draw.Screen();

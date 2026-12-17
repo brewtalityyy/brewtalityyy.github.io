@@ -41,7 +41,6 @@ class Cupcatch
         if (this.bullseye(hx, hy))
         {
             this.stop();
-            ctx.fillText("JAPKO", sW * 0.5, 225);
 
             if (this.resolve)
             {
